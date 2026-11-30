@@ -18,7 +18,7 @@ dependencies = [
   "paramiko>=3.4,<5",
   "pytest>=9.2.0",
   "pytest-asyncio>=1.4.1.post1",
-  "sqlalchemy>=2.1.6",
+  "sqlalchemy>=2.1.9",
   "psycopg[binary]>=3.3.7",
   "scikit-learn==1.9.1",
   "joblib==1.6.0",
