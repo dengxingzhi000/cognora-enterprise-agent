@@ -9,6 +9,10 @@ from apps.api.main import app
 from security.internal_auth import TrustedIdentity
 
 OPS_DIR = Path(__file__).resolve().parents[2] / "deploy" / "ops"
+pytestmark = pytest.mark.skipif(
+    not (OPS_DIR / "ops_cli.py").is_file(),
+    reason="deployment control plane is external to this repository",
+)
 
 
 class FakeRemote:

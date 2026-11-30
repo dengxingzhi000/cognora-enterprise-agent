@@ -239,13 +239,13 @@ class PostgresNonceStore:
         self._connector.execute(
             "DELETE FROM agent_internal_nonce WHERE expires_at <= now()"
         )
-        row = self._connector.fetch_one(
+        inserted = self._connector.execute_rowcount(
             "INSERT INTO agent_internal_nonce (nonce, expires_at) "
             "VALUES (?, now() + (CAST(? AS INTEGER) * INTERVAL '1 second')) "
-            "ON CONFLICT (nonce) DO NOTHING RETURNING nonce",
+            "ON CONFLICT (nonce) DO NOTHING",
             (nonce, self._ttl),
         )
-        return row is not None
+        return inserted == 1
 
 
 def build_nonce_store(dsn: str | None = None, connector=None) -> InMemoryNonceStore | PostgresNonceStore:
