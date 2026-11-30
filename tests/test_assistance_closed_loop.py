@@ -193,7 +193,7 @@ def test_dashboard_data_endpoint_returns_closed_loop_metrics(monkeypatch):
 
 def test_grafana_dashboard_is_valid_json():
     path = (
-        Path(__file__).resolve().parents[2]
+        Path(__file__).resolve().parents[1]
         / "config"
         / "grafana"
         / "dashboards"

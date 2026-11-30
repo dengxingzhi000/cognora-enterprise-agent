@@ -64,7 +64,9 @@ def test_postgres_checkpoint_persist_read_and_resume():
 
         raw = native_saver_of(cp).get_tuple({"configurable": {"thread_id": tid}})
         assert raw is not None
-        assert raw.checkpoint["channel_values"]["__root__"]["expense"]["id"] == "E-pg-1"
+        values = raw.checkpoint["channel_values"]
+        root = values.get("__root__", values)
+        assert root["expense"]["id"] == "E-pg-1"
 
         # 新 saver 连接按同一 thread_id 读取 checkpoint 并恢复。
         cp2 = get_checkpointer(dsn=dsn)
