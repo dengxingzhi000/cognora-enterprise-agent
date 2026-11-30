@@ -8,6 +8,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Version numbers are cut from the roadmap, not derived automatically, so
 0.1.0 → 0.2.0 is not "one more release" — read the entries.
 
+## [0.6.0] — 2026-11-30
+
+### Added
+
+- HMAC-SHA256-V3 parity between Java BFF and Python runtime, including delegated
+  platform-token hash, device id and idempotency key.
+- Strict production startup/readiness gates for Postgres and DeepSeek, plus
+  explicit K8s Secret/config injection.
+- Role-derived knowledge ACL, strict pgvector wiring, versioned document
+  management APIs, semantic embedding option, paragraph chunking, HNSW and
+  optional Cohere reranking.
+- Tenant/approval-bound expense workflow execute/resume APIs and BFF routes.
+- Tenant/user-scoped conversation history, ContextAssembler injection, bounded
+  async chat tasks, status/SSE endpoints and frontend async polling.
+- Atomic Postgres request/token quotas, approval role/self-approval checks,
+  persistent cross-replica traces and W3C traceparent propagation.
+- Tenant-namespaced workflow checkpoints, exact approval-id binding, bounded
+  async queues with owner leases, and credential/PII trace redaction.
+- BFF permission-catalog entries for async chat, task status/history and expense
+  workflow execution/resume; frontend recovery of the last async task.
+- Ruff + mypy quality jobs and a Docker image build job in CI.
+- Predictive assistance with intervention playbooks, a bootstrapped model,
+  writing suggestions, feedback storage and closed-loop evaluation.
+
+- Read-only AI analysis tools: `system.describe`, `system.analyze`,
+  `workflow.list`, `workflow.get`, `workflow.analyze`, and `trace.explain`.
+- A four-node LangGraph analysis subgraph (`collect → inspect_workflows →
+  explain_trace → synthesize`) that returns evidence, risks, and recommendations
+  from the real tool registry, compiled workflow graph, and tenant-scoped traces.
+- Tenant metadata on in-memory traces; cross-tenant trace explanation returns
+  `trace_not_found` without exposing trace contents.
+
+### Changed
+
+- Replaced the hand-written runtime loop with a required LangGraph
+  `StateGraph`: `plan` and `execute` are real nodes, conditional edges enforce
+  finish/pause/failure/iteration routing, and `loop.run` remains the synchronous
+  public entrypoint. Policy, HITL, timeout, token accounting, and API behavior
+  are unchanged. Only the Postgres checkpointer remains in the `langgraph`
+  optional extra.
+- Removed the hand-written expense executor, simulation adapter, custom
+  checkpointer, idempotency/loop-detector engine, and `workflow/durable.py`.
+  Runtime and expense workflows now use native LangGraph graphs, `interrupt`,
+  MemorySaver/PostgresSaver, and Tenacity retries.
+- Migrated the tool catalog to required LangChain Core `StructuredTool` with
+  typed Pydantic argument schemas. Planner prompts and MCP input schemas are
+  derived from the same tool definitions instead of separate hand-maintained
+  catalogs.
+- Replaced the custom Prometheus text renderer and memory metrics backend with
+  the required official `prometheus-client` registry. OTel spans now use
+  `start_as_current_span` context scopes directly.
+- Bound first-round `/chat` tool calls with the same timeout as approved resume
+  calls; timeouts return `failed/tool_timeout` and preserve request `ContextVar`
+  values in the worker thread.
+- Replaced tool-result string-prefix branching with structured observation
+  outcomes (`success`, `error`, `unknown_tool`, `denied`, `approval_required`).
+  Registry existence is checked separately, so a known tool raising `KeyError`
+  remains an ambiguous execution error.
+- Resume now fails closed on every non-success outcome. Confirmed clean failures
+  release the approval back to `approved` for one retry; uncertain failures stay
+  terminal.
+- Write effects with `maybe_side_effect=true`, including reclaimed stale
+  `started` rows, now return `manual reconciliation required` and cannot be
+  replayed automatically. Only confirmed side-effect-free failures receive the
+  single retry.
+- The read-only `stuck_tool_effects.py` operator view now includes uncertain
+  failed effects that require manual reconciliation.
+
+### Testing
+
+- Added first-call timeout, context propagation, structured outcome,
+  known-tool `KeyError`, fail-closed resume, clean-retry, ambiguous-write,
+  reconciliation-view, real-StateGraph runtime, native workflow checkpoint,
+  StructuredTool schema, official Prometheus/OTel, system/workflow analysis,
+  async/session/quota/trace and BFF regression tests. Bare Python 3.13 offline
+  baseline: **498 passed, 31 skipped**.
+
 ## [0.5.9] — 2026-11-04
 
 Recover stale `started` write-tool effects automatically instead of leaving a
@@ -769,7 +846,8 @@ The gateway port moved from `:8761` to `:8762` in v0.2.0 so it does not
 collide with the scm-platform gateway, which also uses 8761. `.env.example`
 now carries `AGENT_PORT=8762` and `SCM_GATEWAY_URL=http://localhost:8761`.
 
-[Unreleased]: https://github.com/dengxingzhi000/cognora-enterprise-agent/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/dengxingzhi000/cognora-enterprise-agent/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/dengxingzhi000/cognora-enterprise-agent/compare/v0.5.9...v0.6.0
 [0.5.1]: https://github.com/dengxingzhi000/cognora-enterprise-agent/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/dengxingzhi000/cognora-enterprise-agent/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/dengxingzhi000/cognora-enterprise-agent/compare/v0.4.0...v0.4.1

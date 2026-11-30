@@ -4,12 +4,12 @@
 
 # Cognora Enterprise Agent
 
-### A self-built AI operations agent with durable HITL, tools/MCP, RAG, and observable workflows.
+### A LangGraph-driven AI operations agent with durable HITL, tools/MCP, RAG, and observable workflows.
 
-**One FastAPI gateway. A hand-written Planner/Executor loop. A fully offline path with no cloud account, no paid dependency, and no credentials.**
+**One FastAPI gateway. A real LangGraph StateGraph runtime. A fully offline path with no cloud account, no paid dependency, and no credentials.**
 
 [![Build](https://img.shields.io/github/actions/workflow/status/dengxingzhi000/cognora-enterprise-agent/ci.yml?branch=master&style=flat-square&logo=github&label=build)](https://github.com/dengxingzhi000/cognora-enterprise-agent/actions)
-[![Release](https://img.shields.io/github/v/release/dengxingzhi000/cognora-enterprise-agent?style=flat-square&label=v0.5.9)](https://github.com/dengxingzhi000/cognora-enterprise-agent/releases/tag/v0.5.9)
+[![Release](https://img.shields.io/github/v/release/dengxingzhi000/cognora-enterprise-agent?style=flat-square&label=v0.6.0)](https://github.com/dengxingzhi000/cognora-enterprise-agent/releases/tag/v0.6.0)
 [![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white&style=flat-square)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](./LICENSE)
 
@@ -20,20 +20,20 @@
 </div>
 
 > [!IMPORTANT]
-> **The offline path is the default.** With no `AGENT_PG_DSN`, approval and paused-task state live in memory, episodic memory falls back to an in-process list, and every `SCM_*` tool stays mocked. Postgres persistence, MCP, Prometheus, OpenTelemetry, LangGraph, and pgvector are opt-in and never required by `pip install -e .`.
+> **The offline path is the default.** With no `AGENT_PG_DSN`, approval and paused-task state live in memory, episodic memory falls back to an in-process list, and unconfigured SCM/operations tools return structured `UNSUPPORTED_TOOL` errors rather than fabricated data. LangGraph, LangChain Core, Tenacity, and Prometheus client are required in-process packages; Postgres persistence, the Postgres checkpointer, MCP, OpenTelemetry export, and pgvector remain opt-in. `AGENT_STRICT_PERSISTENCE=true` requires both Postgres and pgvector.
 
 ---
 
 Building an enterprise agent is easy to demo and hard to operate. The demo path is a prompt plus a tool call; the part that matters is what happens when a tool times out, a write needs approval, the process restarts, the same incident returns, or the model has to choose between an exact policy search and a paraphrased question.
 
-This repository is a working reference implementation. It keeps a hand-written Planner/Executor loop instead of hiding it behind a framework, exposes the same tools through an optional MCP server, persists HITL state and checkpoints in Postgres when a DSN is provided, adds a local embedding/vector/rerank path for retrieval, and traces every stage through an in-memory Tracer with optional Prometheus and OpenTelemetry adapters.
+This repository is a working reference implementation. Its core runtime is a compiled LangGraph `StateGraph` with explicit `plan` and `execute` nodes, conditional routing, and a bounded iteration cycle. Tools are LangChain Core `StructuredTool` instances with typed Pydantic argument schemas, and those same schemas feed the planner prompt and optional MCP server. The expense workflow is a single native StateGraph with `interrupt` and MemorySaver/PostgresSaver checkpoints; Tenacity supplies node retries. HITL state persists in Postgres when a DSN is provided, retrieval stays local and deterministic, and tracing uses the in-memory Tracer plus official Prometheus metrics and optional OpenTelemetry spans.
 
 Everything runs locally. `pip install -e .`, start Uvicorn, and the gateway is on port 8762 with no cloud account and no paid dependency.
 
 ## Quick start
 
 > [!NOTE]
-> **No DSN, no key, no external service required.** `DEEPSEEK_API_KEY` empty means the planner falls back to `echo`; `SCM_GATEWAY_URL` unset means the SCM tools are mocks. That is what keeps the offline suite green and CI hermetic.
+> **No DSN, no key, no external service required.** `DEEPSEEK_API_KEY` empty means the planner falls back to `echo`; unconfigured SCM and operations tools fail explicitly instead of returning invented observations. Local demonstrations can opt into deterministic fixtures with `AGENT_ENABLE_MOCK_TOOLS=1`.
 
 ### Prerequisites
 
@@ -57,8 +57,8 @@ Optional capability groups:
 
 ```bash
 pip install -e ".[mcp]"                 # MCP server
-pip install -e ".[observability]"       # prometheus-client + OpenTelemetry SDK/API
-pip install -e ".[langgraph]"           # real StateGraph + Postgres checkpointer
+pip install -e ".[observability]"       # OpenTelemetry SDK/API + OTLP exporter
+pip install -e ".[langgraph]"           # Postgres checkpointer for LangGraph workflows
 pip install -e ".[mcp,observability,langgraph]"
 ```
 
@@ -83,7 +83,7 @@ Open <http://localhost:8762/docs> for the OpenAPI UI. `GET /health` returns `{"s
 
 ```bash
 pytest -q
-# 185 passed, 8 skipped on a bare install
+# 498 passed, 31 skipped on Python 3.13
 ```
 
 See [Testing](#testing) for the optional-extras and real-Postgres numbers.
@@ -93,11 +93,21 @@ See [Testing](#testing) for the optional-extras and real-Postgres numbers.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness probe |
-| `GET` | `/metrics` | Prometheus text metrics when `prometheus-client` is installed; otherwise 503 with a reason |
+| `GET` | `/ready` | Readiness for strict Postgres/DeepSeek dependencies |
+| `GET` | `/metrics` | Prometheus text metrics rendered by the official `prometheus-client` registry |
 | `GET` | `/docs` | OpenAPI UI |
-| `POST` | `/chat` | Run one agent task (tenant header/body, user, task text) |
+| `POST` | `/chat` | Run one agent task synchronously |
+| `POST` | `/chat/async` | Submit a bounded background task and return `task_id` |
+| `GET` | `/tasks/{task_id}` | Tenant/user-scoped async task status |
+| `GET` | `/tasks/{task_id}/events` | SSE status stream for an async task |
+| `GET` | `/chat/sessions/{session_id}` | Tenant/user-scoped conversation history |
 | `POST` | `/approval/{approval_id}/decide` | Approve or reject the approval a paused task is waiting on |
 | `POST` | `/chat/{task_id}/resume` | Execute the single approved action, or cancel when rejected |
+| `GET/POST/DELETE` | `/knowledge/documents...` | Role-scoped knowledge document management |
+| `GET` | `/knowledge/search` | Role-scoped knowledge retrieval |
+| `POST` | `/workflows/{name}/runs` | Run validated read-only scenario workflows |
+| `POST` | `/workflow/expense/execute` | Start the durable, approval-bound expense workflow |
+| `POST` | `/workflow/expense/{thread_id}/resume` | Resume after the bound approval is approved |
 
 ### Environment variables
 
@@ -108,7 +118,7 @@ Every value has a working offline default. Secrets belong in the environment, ne
 | `DEEPSEEK_API_KEY` | empty | DeepSeek key; empty selects the `echo` planner |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible endpoint |
 | `DEEPSEEK_MODEL` | `deepseek-chat` | Model id, also the pricing key for cost accounting |
-| `SCM_GATEWAY_URL` | unset | **Unset ⇒ every `scm.*` tool is a mock.** Set it to use real REST calls |
+| `SCM_GATEWAY_URL` | unset | Unset ⇒ SCM tools return structured unsupported/unavailable results; set it for delegated real REST calls |
 | `SCM_AUTH_URL` | `http://localhost:8106` | cognora-aura-platform auth service |
 | `SCM_USERNAME` / `SCM_PASSWORD` | empty | cognora-aura-platform credentials |
 | `SCM_TENANT_MAP` | `{"t1":"tenant_001"}` | Maps the agent's `tenant_id` onto SCM's `tenant` parameter |
@@ -125,8 +135,15 @@ Every value has a working offline default. Secrets belong in the environment, ne
 | `AGENT_INSTANCE_ID` | `hostname:pid` | Claim owner written to `claimed_by`; used by claim/renew and by the lazy reclaim guard so an instance never reclaims its own live lease |
 | `AGENT_TEST_PG_DSN` | unset | Opt-in trigger for real-Postgres integration tests; never read by the application |
 | `RAG_EMBEDDING_PROVIDER` | `hashing` | Local deterministic embedding; no external model required |
-| `RAG_PGVECTOR_ENABLED` | unset | `1` enables the optional pgvector backend (needs the `vector` extension and a DSN) |
+| `RAG_PGVECTOR_ENABLED` | unset | `1` enables pgvector (needs the `vector` extension and a DSN); mandatory with strict persistence |
 | `RAG_PGVECTOR_DSN` | unset | pgvector DSN; falls back to `AGENT_PG_DSN` / `PG_DSN` / `POSTGRES_DSN` |
+| `AGENT_KNOWLEDGE_SEED_TENANT_ID` | unset | Explicit tenant provisioning seed; missing documents only, never overwrites edits |
+| `AGENT_ENABLE_MOCK_TOOLS` | false | Local-only deterministic metrics/logs/git/db fixtures; production must keep false |
+| `AGENT_TASK_WORKERS` | `4` | Local async workers |
+| `AGENT_TASK_QUEUE_SIZE` | workers × 4 | Bounded in-process dispatch queue; PostgreSQL retains durable queued work |
+| `AGENT_TASK_LEASE_SECONDS` | `600` | Durable task lease, renewed while running; expired owners are fenced |
+| `AGENT_PLANNER_MAX_TOKENS` | `300` | Maximum output per planner call; chat quota reserves the bounded worst case |
+| `AGENT_INTERNAL_MAX_BODY_BYTES` | `1048576` | Pre-authentication request-body limit |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Enables the real OTLP exporter when the observability group is installed; unset keeps the in-memory Tracer |
 | `POSTGRES_DSN` / `PG_DSN` | unset | **Legacy** five-layer MemoryStore only; does not activate agent persistence |
 | `CONTEXT_BUDGET_TOKENS` | `8000` | Total context-assembly budget |
@@ -142,15 +159,16 @@ Every value has a working offline default. Secrets belong in the environment, ne
 
 | Icon | Feature | Description |
 | --- | --- | --- |
-| 🔁 | **Agent loop** | Hand-written Planner → Executor → Observation → Reflection loop, max 8 iterations, explicit `Finish` / `call_tool` contract |
+| 🔁 | **Agent loop** | LangGraph `StateGraph` with Planner → Executor → Observation nodes, conditional routing, max 8 iterations, explicit `Finish` / `call_tool` contract |
 | 🧰 | **Tool registry** | One dispatch path for built-in ops tools, SCM REST tools, and MCP |
 | 🧩 | **MCP server** | `metrics.get`, `logs.search`, `git.diff` exposed with MCP-shaped results; `mcp` is optional |
 | 🛡️ | **Policy** | Read ⇒ allow, write ⇒ approval, unknown ⇒ deny; cross-tenant writes are rejected |
 | ✋ | **Durable HITL** | Claim-then-execute approvals (atomic claim + heartbeat-renewed lease + lazy reclaim) and paused `AgentState` survive a restart when `AGENT_PG_DSN` points at `db_agent` |
 | 🧠 | **Memory** | Five layers plus real episodic recall (task type, tools, lexical similarity); tenant isolation before ranking |
 | 📚 | **Retrieval** | Deterministic hashing embeddings, in-memory cosine index, weighted lexical/vector rerank; pgvector is opt-in |
-| 🔀 | **Workflow** | Hand-rolled durable guards (timeout / retry / idempotency / loop limit) and an optional real LangGraph `StateGraph` |
-| 📉 | **Observability** | In-memory Tracer, optional Prometheus `/metrics`, optional OTel span adapter |
+| 🔀 | **Workflow** | Native LangGraph expense graph, `interrupt`/checkpoint pause-resume, Tenacity retries, optional PostgresSaver |
+| 🔎 | **Analysis** | Read-only system/workflow/trace tools and a LangGraph subgraph returning evidence, risks, and recommendations |
+| 📉 | **Observability** | In-memory Tracer, official Prometheus `/metrics`, optional OTel span adapter |
 | 🧪 | **Scenarios** | IT operations, contract compliance, and sales analysis over real dict/JSON fixtures; missing data returns `insufficient_data` |
 | 🧾 | **Agent task** | State machine, token usage, per-model cost, status history ring buffer |
 | 🔒 | **Security** | Explicit policy layer; no raw exception text on the wire; tenant-scoped repositories |
@@ -159,13 +177,12 @@ Every value has a working offline default. Secrets belong in the environment, ne
 
 | Status | Capability | What unlocks it | Verification |
 | --- | --- | --- | --- |
-| **Always on** | Hand-written runtime, Tool Registry, Policy/HITL transitions, local hashing RAG, in-memory episodic memory, in-memory approvals/paused tasks, in-memory Tracer, fixture scenarios | `pip install -e .` only | CI (unit/fixture) |
+| **Always on** | LangGraph runtime, LangChain StructuredTool registry, official Prometheus metrics, Tool Registry, Policy/HITL transitions, local hashing RAG, in-memory episodic memory, in-memory approvals/paused tasks, in-memory Tracer, fixture scenarios | `pip install -e .` only | CI (unit/fixture) |
 | **Conditional** | Durable approvals / paused tasks / episodic / checkpoints | `AGENT_PG_DSN` pointing at `db_agent` (5432), schema already applied | CI: real-PG concurrency, lease heartbeat/reclaim and kill/restart drills |
 | **Conditional** | pgvector backend | `RAG_PGVECTOR_ENABLED=1` + a Postgres with the `vector` extension. The verified test instance is `192.168.0.121:5434/db_agent_vector` (`extversion=0.8.7`); **do not use 5433**, which belongs to another project | Real instance verified manually (5434, vector 0.8.7); CI exercise uses the in-memory index only |
 | **Conditional** | MCP server | `pip install -e ".[mcp]"`; `python -m agent.mcp.server` runs stdio only | Tool registration is unit-tested in CI; the stdio launch is manual and is not a deployed daemon |
-| **Conditional** | Prometheus `/metrics` | `pip install -e ".[observability]"` | CI unit tests cover the 200 and 503 responses |
 | **Conditional** | OTLP spans | `pip install -e ".[observability]"` + `OTEL_EXPORTER_OTLP_ENDPOINT` (gRPC 4317 / HTTP 4318); unset keeps the in-memory Tracer | Exporter wiring is unit-tested in CI; real collector delivery was verified manually (4317/4318, metrics on 8889); no vendor backend |
-| **Conditional** | Real LangGraph graph / PG checkpoints | `pip install -e ".[langgraph]"`; PG checkpoints also need `AGENT_PG_DSN` | Graph tests run in CI with extras; PG checkpoints were verified manually and skip without a DSN |
+| **Conditional** | LangGraph Postgres checkpoints | `pip install -e ".[langgraph]"` for `langgraph-checkpoint-postgres`; `AGENT_PG_DSN` also required | Core graph tests run in CI; PG checkpoints were verified manually and skip without a DSN |
 | **Conditional** | Real SCM tools | `SCM_GATEWAY_URL` + auth settings; otherwise tools stay mocked | Mock path runs in CI; a real gateway is not verified by this repository |
 | **Not claimed** | Production collector/alerting, OTLP backend retention, MCP HTTP daemon; VM real-environment drills, cross-host ownership, exactly-once side effects | The CI drills use a runner-local Postgres and bounded single-process restarts; `claimed_by` is instance attribution, not distributed locking, and `agent_tool_effect` only covers writes invoked through this framework | — |
 
@@ -177,17 +194,19 @@ not repeated by CI. A manual result is not a CI guarantee.
 
 | Layer | Components |
 | --- | --- |
-| **Runtime** | Python 3.12 / 3.13, FastAPI, Uvicorn, Pydantic |
-| **Agent** | Hand-written planner/executor loop, `AgentTask` state machine, token/cost accounting |
+| **Runtime** | Python 3.12 / 3.13, FastAPI, Uvicorn, Pydantic, LangGraph |
+| **Agent** | LangGraph `StateGraph` planner/executor nodes, `AgentTask` state machine, token/cost accounting |
 | **LLM** | DeepSeek (OpenAI-compatible) with a deterministic `echo` fallback |
-| **Tools** | In-process Tool Registry, SCM REST adapter, optional MCP 1.x/2.x server |
-| **RAG** | Local feature-hashing embeddings, in-memory cosine index, lexical/vector rerank; optional pgvector |
-| **Memory** | User / Org / Conv / Task / Episodic layers, `MemoryStore`, tenant/permission filters |
-| **Persistence** | PostgreSQL + psycopg 3 + SQLAlchemy; InMemory repositories when no `AGENT_PG_DSN` |
-| **Workflow** | Hand-rolled graph + durable guards; optional LangGraph `StateGraph` and `PostgresSaver` |
-| **Observability** | In-memory Tracer, optional Prometheus, optional OpenTelemetry span adapter |
-| **Testing** | pytest, `pytest -q`, 183 / 187 / 192 passing baselines depending on optional deps and DSN |
-| **CI** | GitHub Actions, Python 3.12/3.13 matrix, `contents: read`, concurrency cancellation |
+| **Tools** | LangChain Core `StructuredTool`, Pydantic argument schemas, SCM REST adapter, optional MCP server |
+| **RAG** | Role-scoped knowledge service; hashing or semantic OpenAI-compatible embeddings; paragraph/character chunking; weighted or Cohere rerank; strict optional pgvector + HNSW |
+| **Memory** | User / Org / Conv / Task / Episodic layers plus tenant/user/session conversation history |
+| **Persistence** | PostgreSQL + psycopg 3 + SQLAlchemy for approvals, tasks, conversations, quotas, traces and checkpoints; InMemory fallback when no `AGENT_PG_DSN` |
+| **Workflow** | Native LangGraph `StateGraph` + `interrupt`; Tenacity retries; tenant/approval-bound execute/resume; MemorySaver and optional `PostgresSaver` |
+| **Analysis** | LangGraph collect/inspect/trace/synthesize subgraph; real capability and workflow catalogs |
+| **Observability** | Process-shared tracer, optional Postgres trace store, W3C traceparent, official Prometheus client, optional OpenTelemetry spans |
+| **Async** | Bounded ThreadPoolExecutor, durable task status, tenant-scoped polling/SSE, frontend async polling |
+| **Testing** | pytest + Ruff + mypy; real-PG cases run in CI |
+| **CI** | GitHub Actions, Python 3.12/3.13 quality/test matrix, Docker image build, `contents: read` |
 
 ## Architecture
 
@@ -196,23 +215,23 @@ Client / curl / OpenAPI UI
         │
         ▼
 FastAPI gateway — apps/api/main.py :8762
-  /health · /metrics · /docs · /chat · /approval · /resume
+  /health · /ready · /metrics · /chat · /chat/async · /tasks · /knowledge · /workflows
         │
         ▼
-Agent Runtime — planner → executor → observation → reflection
+LangGraph StateGraph — plan → execute → conditional route
   AgentTask state machine · token/cost · status history
         │
         ├── Tools   → built-in ops / SCM REST (mock default) / MCP (optional)
         ├── Context → budget/compress → memory providers → episodic recall
         ├── RAG     → hashing embedding → vector index → rerank → pgvector?
         ├── Policy  → allow / need_approval / deny → approval + paused stores
-        └── Workflow→ durable guards → LangGraph StateGraph? → checkpoint
+        └── Workflow→ durable guards → optional PostgresSaver checkpoint
         │
         ▼
 Observability — in-memory Tracer → Prometheus? / OpenTelemetry?
 ```
 
-There are no cross-process RPC calls, no service registry, and no message broker in this repository. The optional external dependencies are Postgres, SCM, MCP, Prometheus, OpenTelemetry, and LangGraph; all are activated by explicit environment variables or optional packages.
+There are no cross-process RPC calls, no service registry, and no message broker in this repository. LangGraph, LangChain Core, Tenacity, and Prometheus client are required in-process dependencies. The optional external dependencies are Postgres, SCM, MCP, and OpenTelemetry; all are activated by explicit environment variables or optional packages.
 
 ## What it covers
 
@@ -220,26 +239,27 @@ Every scenario below is implemented by the listed code and tested against fixtur
 
 | Scenario | What the agent does | Constraint |
 | --- | --- | --- |
-| **IT operations** | Accepts an incident question, calls metrics/logs/git, consults the knowledge base, and returns a grounded diagnosis | `run_it_ops`; SCM/ops tools mock unless `SCM_GATEWAY_URL` is set |
+| **IT operations** | Accepts an incident question, tries configured metrics/logs/git sources, consults the knowledge base, and can pull a real SCM order | `run_it_ops`; unavailable sources are marked in the trace and never replaced with invented observations |
 | **Contract compliance** | Loads a contract dict/JSON, validates required fields, flags risky clauses and amount thresholds, retrieves policy, and calls the supplier tool when an id is present | `review_contract`; missing data returns `insufficient_data`, never invented results |
 | **Sales analysis** | Reads `workflow/data/sales_week.json`, computes GMV / orders / AOV / failed payments / category changes, then adds metrics and knowledge calls | `analyze_sales`; empty or missing data returns `insufficient_data` |
 
 > [!NOTE]
-> The three scenarios are demonstration flows, not connectors to a production BI or contract system. Real SCM data is used only when `SCM_GATEWAY_URL` is configured; otherwise the mock path is the documented default.
+> The three scenarios are demonstration flows, not connectors to a production BI or contract system. Real SCM data is used only when `SCM_GATEWAY_URL` is configured; otherwise the report explicitly marks the unavailable source.
 
 ## Packages
 
 | Package | Responsibility |
 | --- | --- |
 | `apps/api` | FastAPI gateway, `/chat`, `/approval`, `/resume`, `/metrics`, startup wiring |
-| `agent/runtime` | Planner/Executor loop, `AgentState`, `AgentTask`, paused-task persistence |
+| `agent/runtime` | LangGraph `StateGraph` runtime, `AgentState`, `AgentTask`, paused-task persistence |
 | `agent/tools` | Tool Registry, guarded executor, built-in ops tools |
 | `agent/mcp` | Optional MCP server and pure spec/call helpers |
 | `agent/context` | Budgeted context assembler, compression, memory providers |
 | `agent/memory` | Five-layer `MemoryStore` and `EpisodicMemoryStore` |
 | `knowledge` | Documents, ingestion, hashing embeddings, vector index, rerank, pgvector option |
 | `security` | `PolicyEngine`, `ApprovalStore`, InMemory/Postgres repositories |
-| `workflow` | Hand-rolled graph, durable guards, checkpoint adapters, scenarios, fixtures |
+| `workflow` | Native LangGraph expense workflow, Tenacity retries, checkpoint lifecycle, scenarios, fixtures |
+| `analysis` | Read-only system/workflow catalog, trace explanation, LangGraph analysis subgraph |
 | `observability` | In-memory Tracer, Prometheus metrics, OTel adapter |
 | `infrastructure/pg` | Connector abstraction, Postgres/InMemory implementations, DDL |
 | `evaluation` | Case-based evaluator |
@@ -276,16 +296,16 @@ Write tools cannot execute just because a user asked. `PolicyEngine` returns `al
 
 With `AGENT_PG_DSN`, approvals live in `agent_approval` and the whole `AgentState` snapshot (including `AgentTask`) lives in `agent_paused_task`, keyed by `(tenant_id, task_id)`. Without a DSN they stay in process memory; a restart loses pending approvals, but the offline suite never needs a database.
 
-Resume is claim-first: an atomic conditional `UPDATE ... WHERE status='approved' AND consumed=FALSE` moves the row to `in_progress` with a lease **and a fresh `claim_token` UUID**, and only the winner executes. Renewals, `complete` and `fail` all carry `AND claim_token = $token`: a stale claimant that lost its lease affects **0 rows**, writes no terminal state at all, and its response is **409 `approval lease lost`** — it can never overwrite the new claimant's row. While the tool runs, a background heartbeat renews `lease_until` every `lease/3`, so **the lease no longer has to exceed the longest tool runtime**. The heartbeat is conditional too (`status='in_progress' AND lease_until > now()`), so a row that was already reclaimed is never renewed; a 0-row renew (or repeated database errors past the failure threshold) stops the loop and the response becomes **409 lease lost** instead of a misleading `done`. Startup refuses an invalid margin: `max_failures * interval` must be `< lease` (fail-fast, no silent downscaling). A tool that outlives `AGENT_TOOL_TIMEOUT_SECONDS` is cancelled, the approval becomes `failed` with the fixed text `tool timeout`, and the heartbeat stops — a stuck tool cannot stay `in_progress` forever just because the heartbeat keeps renewing. If the process is SIGKILLed the heartbeat dies with it, the lease lapses, and the next resume reclaims the row; the effect row (below) then decides whether to replay a stored result or allow one retry.
+Resume is claim-first: an atomic conditional `UPDATE ... WHERE status='approved' AND consumed=FALSE` moves the row to `in_progress` with a lease **and a fresh `claim_token` UUID**, and only the winner executes. Renewals, `complete` and `fail` all carry `AND claim_token = $token`: a stale claimant that lost its lease affects **0 rows**, writes no terminal state at all, and its response is **409 `approval lease lost`** — it can never overwrite the new claimant's row. While the tool runs, a background heartbeat renews `lease_until` every `lease/3`, so **the lease no longer has to exceed the longest tool runtime**. The heartbeat is conditional too (`status='in_progress' AND lease_until > now()`), so a row that was already reclaimed is never renewed; a 0-row renew (or repeated database errors past the failure threshold) stops the loop and the response becomes **409 lease lost** instead of a misleading `done`. Startup refuses an invalid margin: `max_failures * interval` must be `< lease` (fail-fast, no silent downscaling). A tool that outlives `AGENT_TOOL_TIMEOUT_SECONDS` is abandoned, the approval becomes `failed` with the fixed text `tool timeout`, and the heartbeat stops — a stuck tool cannot stay `in_progress` forever just because the heartbeat keeps renewing. The same timeout bounds the first `/chat` execution, which returns `status=failed` and `reply=tool_timeout` rather than hanging. If the process is SIGKILLed the heartbeat dies with it, the lease lapses, and the next resume reclaims the row; the effect row (below) then decides whether to replay a stored result or require reconciliation.
 
-Write-tool idempotency lives in `agent_tool_effect`, keyed by `(tenant_id, approval_id, tool_name, args_hash)`. Before the tool runs, resume reserves the row with `INSERT ... ON CONFLICT DO NOTHING` (`status=started`); only the reservation winner calls the tool. A later attempt with the same approval, tool and args sees `succeeded` and replays the stored reference (`sha256:` digest, never the raw payload) **without executing**, sees `started` and gets **409 `tool execution already started`** (no parallel run), or sees `failed` and gets one retry (`attempt=2`; the third attempt is refused). `args_hash` is a stable serialization: keys sorted recursively, volatile fields (`tenant_id`, request/trace IDs, timestamps) removed, compact JSON, sha256. A timeout records `failed` plus `maybe_side_effect=true`, so callers can tell an ambiguous failure from a clean one.
+Write-tool idempotency lives in `agent_tool_effect`, keyed by `(tenant_id, approval_id, tool_name, args_hash)`. Before the tool runs, resume reserves the row with `INSERT ... ON CONFLICT DO NOTHING` (`status=started`); only the reservation winner calls the tool. A later attempt with the same approval, tool and args sees `succeeded` and replays the stored reference (`sha256:` digest, never the raw payload) **without executing**, sees `started` and gets **409 `tool execution already started`** (no parallel run), or sees `failed` and gets one retry (`attempt=2`) **only when `maybe_side_effect=false`**. A clean failure releases the approval back to `approved`, so the same action can be retried after the tool/policy is fixed. An uncertain failure gets **409 `manual reconciliation required`**, the approval becomes `failed`, and no automatic replay occurs. `args_hash` is a stable serialization: keys sorted recursively, volatile fields (`tenant_id`, request/trace IDs, timestamps) removed, compact JSON, sha256. A timeout records `failed` plus `maybe_side_effect=true`, so callers can tell an ambiguous failure from a clean one.
 
-A crash between reserving `started` and writing the result would otherwise pin the effect at `started` and reject every retry with 409. Lazy reclaim therefore also expires such rows: a `started` effect older than `AGENT_TOOL_EFFECT_STALE_SECONDS` becomes `failed` with `maybe_side_effect=TRUE` and the fixed `last_error` `stale started effect reclaimed`, which puts it back into the one-retry budget (`attempt < 2`). The reclaim predicate requires **all** of: `status='started'`, `updated_at` older than the stale window, and its approval no longer active (`status <> 'in_progress'` or `lease_until <= now()`, or the approval row is gone). **As long as the approval still holds a live lease, the effect is never reclaimed.** This runs at startup and on every lazy `reclaim_expired_claims()` in resume — no extra thread — and repeated runs are idempotent (the conditional update hits 0 rows). `tool_effect_reclaimed_total` counts reclaimed rows.
+A crash between reserving `started` and writing the result would otherwise pin the effect at `started`. Lazy reclaim expires such rows: a `started` effect older than `AGENT_TOOL_EFFECT_STALE_SECONDS` becomes `failed` with `maybe_side_effect=TRUE` and the fixed `last_error` `stale started effect reclaimed`. Because the outcome is unknown, the row then requires manual reconciliation instead of re-entering the retry budget. The reclaim predicate requires **all** of: `status='started'`, `updated_at` older than the stale window, and its approval no longer active (`status <> 'in_progress'` or `lease_until <= now()`, or the approval row is gone). **As long as the approval still holds a live lease, the effect is never reclaimed.** This runs at startup and on every lazy `reclaim_expired_claims()` in resume — no extra thread — and repeated runs are idempotent (the conditional update hits 0 rows). `tool_effect_reclaimed_total` counts reclaimed rows.
 
-For operators, `scripts/ops/stuck_tool_effects.py` is a read-only view of stuck effects (tenant, approval, tool, first 8 chars of `args_hash`, status, attempt, `maybe_side_effect`, `updated_at`, and the approval's status/lease). It is a maintenance script rather than an admin endpoint: no new network/auth surface, usable while the app cannot start, and it never prints plaintext args or results.
+For operators, `scripts/ops/stuck_tool_effects.py` is a read-only view of both stale `started` effects and uncertain `failed` effects requiring manual reconciliation (tenant, approval, tool, first 8 chars of `args_hash`, status, attempt, `maybe_side_effect`, sanitized `last_error`, timestamps, and approval status/lease). It is a maintenance script rather than an admin endpoint: no new network/auth surface, usable while the app cannot start, and it never prints plaintext args or results.
 
 Known limitations:
-- Replay bound for the covered case: for the **same approval + same tool + same args**, when the result was recorded (`succeeded`) a crashed/retried resume executes the write **zero** times. If the crash happened before the result was written, stale reclaim marks the effect `failed(maybe_side_effect=true)` and permits one retry — the side effect may already exist. This is not "zero replay in any scenario": different args are a different effect, tools invoked outside this framework are unprotected, and a tool still running in an abandoned worker thread after a timeout is not stopped.
+- Replay bound for the covered case: for the **same approval + same tool + same args**, when the result was recorded (`succeeded`) a crashed/retried resume executes the write **zero** times. If the crash happened before the result was written, stale reclaim marks the effect `failed(maybe_side_effect=true)` and refuses automatic replay pending manual reconciliation. This is not "zero replay in any scenario": different args are a different effect, tools invoked outside this framework are unprotected, and a tool still running in an abandoned worker thread after a timeout is not stopped.
 - Multi-instance: `claimed_by` (from `AGENT_INSTANCE_ID`, default `hostname:pid`) is written by claim and checked by renew; lazy reclaim skips an instance's **own live** lease. Another instance may still reclaim a lease that has genuinely expired — that is intended crash recovery, not a bug. `claimed_by` does **not** provide cross-host fencing or exactly-once side effects: two processes sharing the same `AGENT_INSTANCE_ID`, a paused host, or a tool that already applied a side effect remain unprotected. A multi-instance deployment should use distinct instance IDs and treat this as at-most-once *attempts*, not distributed locking.
 - Wall-clock tests: the heartbeat/reclaim tests (`tests/test_approval_heartbeat.py`, `test_approval_concurrency.py`) depend on real time (sleeps, lease fast-forwarding). They are regression guards, **not a logical invariant** — a loaded CI runner can make them flaky.
 - `execute_with_timeout` runs the tool on a worker thread and cannot kill it: after a timeout the abandoned thread may still finish in the background. The effect row records `maybe_side_effect=true`, but that flag is information, not a rollback.
@@ -297,13 +317,27 @@ Every `AgentTask` status transition is appended to `memory_episodic`. Recall sco
 
 ### Retrieval with hard tenant/permission filters
 
-`KnowledgeStore` filters candidates by tenant and permission **before** embedding and vector scoring. The default embedding provider is local feature hashing, so `pip install -e .` has no model download and no network dependency. `pgvector` is a separate opt-in backend behind `RAG_PGVECTOR_ENABLED=1`; if the extension or DSN is missing it falls back to the in-memory store.
+`KnowledgeService` applies role-derived permissions before retrieval: employee sees employee content, manager sees employee+manager, finance sees employee+finance, and admin sees all. The default embedding provider is local feature hashing, so `pip install -e .` has no model download and no network dependency. `RAG_PGVECTOR_ENABLED=1` selects pgvector and is strict: a missing DSN, unavailable extension, or failed query raises instead of silently serving seed/mock content. Document ingestion is versioned and idempotent; management routes are signed and role-scoped.
 
 A real pgvector instance was verified separately: `192.168.0.121:5434/db_agent_vector`, extension `vector 0.8.7`. `tests/test_rag.py` passes **7/7** against it and the vector-hit test first returns the ops document. Do not reuse port **5433**, which is occupied by another project. The main persistence DB remains `192.168.0.121:5432/db_agent`; it has no `vector` extension, so the pgvector test there is skipped as designed.
 
-### Real LangGraph when installed
+### Native LangGraph workflows
 
-`workflow/graph_lang.py` runs a genuine `StateGraph` when `langgraph` is installed and the checkpointer is native; otherwise it runs an honest simulation path. Pause/resume uses `Command(resume=...)` on LangGraph 1.x, and `PostgresSaver` checkpoints are persisted in `db_agent`. The hand-rolled `workflow/graph.py` remains the no-dependency path.
+`agent/runtime/loop.py` always builds a real LangGraph `StateGraph`; `plan` and `execute` are graph nodes and conditional edges enforce completion, HITL pause, failure, and iteration limits. The expense workflow is a single native `StateGraph` (`fetch → check → policy → judge`) with Tenacity retries inside nodes; `ToolTimeout` is never retried because the worker cannot be killed. Durable mode uses LangGraph `interrupt` plus `Command(resume=...)`; resume validates the exact checkpoint expense and approval, then claims and consumes the approval. MemorySaver is the offline default, PostgresSaver persists checkpoints in `db_agent`, and an explicitly supplied Postgres DSN fails closed. `/workflow/expense/execute` and `/workflow/expense/{thread_id}/resume` expose this path; `workflow/graph_lang.py` is only a compatibility import.
+
+### Read-only system and workflow analysis
+
+The Planner can select six typed tools: `system.describe`, `system.analyze`,
+`workflow.list`, `workflow.get`, `workflow.analyze`, and `trace.explain`.
+`system.analyze` runs a real LangGraph subgraph (`collect → inspect_workflows →
+explain_trace → synthesize`) over the live StructuredTool registry, the compiled
+expense graph, and tenant-scoped trace data. Reports include evidence, severity,
+and recommendations; they never execute a workflow or mutate state. Traces carry
+`tenant_id`, are shared across request-local Tracer instances with bounded
+retention, and are redacted/size-bounded before tool output. With `AGENT_PG_DSN`,
+completed traces are persisted to `agent_trace` for cross-replica explanation;
+without it, trace analysis remains process-local. Outbound SCM calls carry a
+W3C `traceparent`. A missing or cross-tenant trace returns `trace_not_found`.
 
 ### MCP is stdio-only, by design
 
@@ -311,7 +345,7 @@ A real pgvector instance was verified separately: `192.168.0.121:5434/db_agent_v
 
 ### Observability without vendor lock-in
 
-The in-memory `Tracer` always records the task lifecycle. If `prometheus-client` is installed, `GET /metrics` renders counters for task status, tool calls, and trace events. If `opentelemetry-*` plus `opentelemetry-exporter-otlp` are installed **and** `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the same events are mirrored into spans through a real `SimpleSpanProcessor` / OTLP exporter (gRPC 4317 or HTTP 4318; `_protocol_for` picks by port). Otherwise the code logs which path it took and keeps the in-memory Tracer; missing packages or endpoints never fail startup. The endpoint is not a secret, but no DSN/password is ever logged.
+The in-memory `Tracer` always records the task lifecycle. The required official `prometheus-client` registry renders `GET /metrics` counters for task status, tool calls, and trace events. If `opentelemetry-*` plus `opentelemetry-exporter-otlp` are installed **and** `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the same events are mirrored into spans through a real `SimpleSpanProcessor` / OTLP exporter (gRPC 4317 or HTTP 4318; `_protocol_for` picks by port). The adapter enters and exits `start_as_current_span` scopes directly. Missing OTel packages or endpoints never fail startup. The endpoint is not a secret, but no DSN/password is ever logged.
 
 The verification collector accepted OTLP metrics; `curl http://192.168.0.121:8889/metrics` exposed `agent_verify_points_total{result="ok"} 3` (HTTP) and `agent_verify_grpc_points_total{result="ok"} 7` (gRPC). The collector is a local HTTP/gRPC receiver with a Prometheus exporter and debug output only — no external backend, retention, or alerting, and it is not claimed as a production deployment.
 
@@ -333,54 +367,51 @@ If `psql` is unavailable, the same DDL can be executed with any Postgres client 
 
 ### CI and release
 
-`.github/workflows/ci.yml` runs a Python **3.12 / 3.13** matrix on `master`, installs with `pip install -e .`, and runs `pytest -q -rs`. It cancels superseded runs and uses `permissions: contents: read`. CI intentionally has no `AGENT_TEST_PG_DSN`, `DEEPSEEK_API_KEY`, or `SCM_GATEWAY_URL`, so the Postgres/pgvector integration tests and optional-dependency probes skip by design; the offline suite must stay green.
+`.github/workflows/ci.yml` runs Ruff and mypy on Python **3.12 / 3.13**, builds the Docker image, then provisions a one-shot Postgres service, initializes `scripts/db/agent_schema.sql`, and runs `pytest -q -rs` with `AGENT_TEST_PG_DSN`. Separate drill steps fail if concurrency or kill/restart tests skip. `DEEPSEEK_API_KEY` and `SCM_GATEWAY_URL` stay unset, so real model/gateway paths and pgvector probes still skip by design.
 
-`master` is protected: pull request required, force pushes and branch deletions disabled, no required review count. `v0.5.9` is an annotated tag; releases are created from tags.
+`master` is protected: pull request required, force pushes and branch deletions disabled, no required review count. `v0.6.0` is an annotated tag; releases are created from tags.
 
 ### Testing
 
 ```bash
 # Bare install (no optional extras, no DSN)
 pip install -e . && pytest -q
-# 185 passed, 8 skipped
+# 498 passed, 31 skipped on Python 3.13
 
 # Optional extras, still no DSN
 pip install -e ".[mcp,observability,langgraph]" && pytest -q
-# 189 passed, 6 skipped
 
 # Real Postgres integration (db_agent; no vector extension)
 export AGENT_TEST_PG_DSN="postgresql://<user>:<password>@192.168.0.121:5432/db_agent"
 pytest -q
-# 192 passed, 1 skipped (pgvector; measured before the boundary tests below)
 
 # Real pgvector integration (db_agent_vector; vector 0.8.7)
 export AGENT_TEST_PG_DSN="postgresql://<user>:<password>@192.168.0.121:5434/db_agent_vector"
 pytest -q
-# 193 passed, 0 skipped (measured before the boundary tests below)
 ```
 
-The `db_agent` skip is pgvector: that Postgres image has no `vector` extension. On `db_agent_vector` the full suite is green and `tests/test_rag.py` is **7 passed, 0 skipped**. Both databases were cleaned after verification (`agent_approval`, `agent_paused_task`, `memory_*`, `agent_knowledge_chunk` = 0 rows).
+The optional-extras and real-database commands are verification entry points; their counts depend on the installed extras and target database. The v0.5.9 manual pgvector run was fully green, with `tests/test_rag.py` at **7 passed, 0 skipped**, but it is not a CI guarantee.
 
 ## FAQ
 
 <details>
 <summary><strong>Do I need Postgres or a model key to run the agent?</strong></summary>
 
-No. With no `AGENT_PG_DSN`, approvals and paused tasks are in process memory and episodic memory is an in-process list. With no `DEEPSEEK_API_KEY`, the planner falls back to `echo` and every tool stays mocked. `pip install -e . && pytest -q` is the intended offline path.
+No. With no `AGENT_PG_DSN`, approvals and paused tasks are in process memory and episodic memory is an in-process list. With no `DEEPSEEK_API_KEY`, the planner falls back to `echo`; unconfigured tools return explicit unsupported results rather than fake data. `pip install -e . && pytest -q` is the intended offline path.
 
 </details>
 
 <details>
-<summary><strong>Why does <code>GET /metrics</code> return 503?</strong></summary>
+<summary><strong>Does <code>GET /metrics</code> require an extra package?</strong></summary>
 
-`prometheus-client` is an optional dependency. Install `pip install -e ".[observability]"` to render Prometheus text. Without it, the endpoint returns 503 with an explanation instead of failing startup.
+No. `prometheus-client` is a required dependency and `/metrics` renders from an official `CollectorRegistry`. The `observability` extra only adds the OpenTelemetry SDK and OTLP exporter.
 
 </details>
 
 <details>
-<summary><strong>Why is my graph running the simulation path?</strong></summary>
+<summary><strong>Which graph implementation is actually running?</strong></summary>
 
-The real `StateGraph` requires the optional `langgraph` group **and** a native checkpointer. Without either, the code deliberately runs the hand-rolled simulation path. Install `pip install -e ".[langgraph]"` and pass `get_checkpointer(...)` to exercise the real graph.
+Both the agent runtime and expense workflow use native LangGraph graphs; there is no simulation branch. MemorySaver is the offline default. Install `pip install -e ".[langgraph]"` and configure `AGENT_PG_DSN` to use PostgresSaver for durable workflow checkpoints.
 
 </details>
 
@@ -392,9 +423,9 @@ They are gated on `AGENT_TEST_PG_DSN`. Set it to a reachable `db_agent` and run 
 </details>
 
 <details>
-<summary><strong>Why do all SCM tools return mock data?</strong></summary>
+<summary><strong>Why do SCM or operations tools return unsupported results?</strong></summary>
 
-`SCM_GATEWAY_URL` is unset. That is the documented default, not a failure. Set the gateway URL (plus auth settings) to switch the tools to real REST calls.
+Their data source is not configured. Set `SCM_GATEWAY_URL` plus delegated auth for real SCM calls. Metrics/logs/git/db fixtures are available only when `AGENT_ENABLE_MOCK_TOOLS=1`; they are never enabled implicitly.
 
 </details>
 
