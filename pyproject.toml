@@ -1,6 +1,6 @@
 [project]
 name = "enterprise-agent"
-version = "0.5.9"
+version = "0.6.0"
 description = "Enterprise AI Operations Agent - framework-native LangGraph runtime, system/workflow analysis, durable HITL, MCP, RAG"
 requires-python = ">=3.12"
 dependencies = [

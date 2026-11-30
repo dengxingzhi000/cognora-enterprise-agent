@@ -5,25 +5,24 @@ test expectations, and what CI will check.
 
 ## The design constraint that shapes everything
 
-**The Runtime must stay inspectable.** This project deliberately does not sit
-on LangGraph or LangChain — `loop` / `state` / `planner` / `executor` are
-hand-written so each layer can be tested and explained on its own. A
-contribution that hides control flow inside a framework callback works against
-the point of the project. If you do need a capability a framework provides, the
-plan is to build it and compare, not to depend on it up front.
+**The Runtime must stay inspectable.** The core runtime uses LangGraph's
+`StateGraph` with explicit `plan` and `execute` nodes and conditional edges.
+Business rules remain in named Python functions (`PolicyEngine`, guarded executor,
+approval stores, timeout wrapper) rather than opaque framework callbacks. Add
+nodes/routes only when they make the lifecycle easier to test and explain.
 
 Two things follow from that, and both are enforced by review:
 
-- **Every exit path of the loop must be observable.** Each terminal state —
+- **Every exit path of the graph must be observable.** Each terminal state —
   `finish_received`, `executor_error`, `unknown_action`, `need_approval`,
   `max_iterations` — sets a status, records tokens, emits a trace event, and
-  returns. Do not add an early `return` that skips any of those.
-- **Optional dependencies stay optional.** `langgraph`, `mcp`,
-  `prometheus-client`, `opentelemetry-*`, `redis`, and `tiktoken` are not in
-  `pyproject.toml`'s hard requirements, and the reason is in the file itself:
-  offline CI has to stay green. A missing optional dependency degrades with a
-  warning or an explicit skip; it never fails a test run. Integration tests that
-  need a real Postgres are gated on `AGENT_TEST_PG_DSN`.
+  finishes. Do not add a route that skips any of those.
+- **Optional integrations stay optional.** LangGraph, LangChain Core, Tenacity,
+  and `prometheus-client` are required runtime/infrastructure dependencies.
+  `langgraph-checkpoint-postgres`, `mcp`, `opentelemetry-*`, `redis`, and
+  `tiktoken` remain optional. A missing optional dependency degrades with a
+  warning or an explicit skip; it never fails the offline suite. Integration
+  tests that need real Postgres are gated on `AGENT_TEST_PG_DSN`.
 
 ## Prerequisites
 
@@ -51,13 +50,15 @@ py -3.12 -m venv .venv312 && .venv312\Scripts\activate && pip install -e . && py
 py -3.13 -m venv .venv313 && .venv313\Scripts\activate && pip install -e . && pytest -q
 ```
 
-The suite must be **183 passing, 8 skipped, offline, with no credentials** on a
-bare `pip install -e .` (187/6 once the optional `.[observability,langgraph,mcp]`
-extras are installed). If a test you added needs a DeepSeek key, an
-scm-platform instance, or a database, it is written wrong — the mock path is the
-default precisely so that this stays possible. The only allowed exceptions are
-the integration tests guarded by `skipif` on `AGENT_TEST_PG_DSN` (and on the
-pgvector extension being present).
+The suite must stay **offline with no credentials** on a bare `pip install -e .`;
+the measured Python 3.13 baseline is **292 passing, 30 skipped**. LangGraph,
+LangChain Core, Tenacity, and Prometheus client are required; the
+`.[observability,langgraph,mcp]` extras add optional OTel exporters, the Postgres
+checkpointer, and MCP. If a test you added needs
+a DeepSeek key, a `cognora-aura-platform` instance, or a database, it is written
+wrong — the mock path is the default precisely so that this stays possible. The
+only allowed exceptions are integration tests guarded by `skipif` on
+`AGENT_TEST_PG_DSN` (and on the pgvector extension being present).
 
 ## Things that look like improvements but are not
 
