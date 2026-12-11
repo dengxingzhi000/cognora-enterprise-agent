@@ -103,7 +103,11 @@ pytest -q
 | `GET` | `/chat/sessions/{session_id}` | 租户/用户隔离的会话历史 |
 | `POST` | `/approval/{approval_id}/decide` | 审批通过/驳回挂起任务等待的审批单 |
 | `POST` | `/chat/{task_id}/resume` | 执行已批准的那一个动作；被驳回则取消任务 |
-| `GET/POST/DELETE` | `/knowledge/documents...` | 按角色管理知识文档 |
+| `GET/POST/DELETE` | `/knowledge/documents...` | 按角色管理知识文档（列表、详情、录入、删除） |
+| `POST` | `/knowledge/documents/preview` | 粘贴文本的分片预览（不写库、不向量化） |
+| `POST` | `/knowledge/documents/upload` | 文件上传：抽取 → 暂存 → 分片预览 |
+| `POST` | `/knowledge/imports` | 提交暂存文档做异步导入（`202` + `job_id`） |
+| `GET` | `/knowledge/imports/{job_id}` | 租户隔离的导入进度与逐文件结果 |
 | `GET` | `/knowledge/search` | 按角色检索知识 |
 | `POST` | `/workflows/{name}/runs` | 运行已校验的只读场景工作流 |
 | `POST` | `/workflow/expense/execute` | 启动持久化、审批绑定的报销工作流 |

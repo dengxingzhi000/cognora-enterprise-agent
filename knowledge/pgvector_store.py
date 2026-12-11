@@ -10,7 +10,7 @@ import os
 
 from .document import Chunk
 from .embedding import get_embedding_provider
-from .store import KnowledgeStore, _score
+from .store import KnowledgeStore, _document_view, _score
 from .vector_index import rerank
 
 TABLE = "agent_knowledge_chunk"
@@ -167,6 +167,26 @@ class PGVectorStore:
             ) is not None
         except Exception as e:  # noqa: BLE001
             raise PgVectorUnavailable(f"pgvector document lookup failed: {e}") from e
+
+    def get_document(self, tenant_id: str, document_id: str, version: str,
+                     allowed_permissions: list[str] | None = None) -> dict | None:
+        """Return one document version with its chunks, or None when it is absent."""
+        allowed = set(["employee"] if allowed_permissions is None else allowed_permissions)
+        sql = (
+            f"SELECT tenant_id, department, document_id, chunk_id, permission, version, "
+            f"text, created_at FROM {self.table} "
+            "WHERE tenant_id = ? AND document_id = ? AND version = ? ORDER BY chunk_id"
+        )
+        try:
+            rows = self._c.fetch_all(sql, (tenant_id, document_id, version))
+        except Exception as e:  # noqa: BLE001
+            raise PgVectorUnavailable(f"pgvector document read failed: {e}") from e
+        if not rows:
+            return None
+        chunks = [self._row_to_chunk(row) for row in rows]
+        if {chunk.permission for chunk in chunks} - allowed:
+            raise PermissionError("role cannot read this knowledge permission")
+        return _document_view(chunks)
 
     def list_documents(self, tenant_id: str,
                        allowed_permissions: list[str] | None = None) -> list[dict]:

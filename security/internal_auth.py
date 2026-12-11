@@ -331,6 +331,29 @@ def is_protected_path(path: str) -> bool:
     )
 
 
+UPLOAD_PATH_SUFFIX = "/knowledge/documents/upload"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "")
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        value = default
+    return value if value > 0 else default
+
+
+def max_body_bytes_for(path: str) -> int:
+    """上传路由单独放宽；其余受保护路径保持 1 MiB 的预鉴权上限。
+
+    中间件要把完整请求体读进内存才能算签名摘要，所以上传路径的上限不能沿用
+    1 MiB——但也不该全局放大，否则一个匿名大包就能占满内存。
+    """
+    if path.rstrip("/").endswith(UPLOAD_PATH_SUFFIX):
+        return _env_int("AGENT_UPLOAD_MAX_BYTES", 20 * 1024 * 1024)
+    return _env_int("AGENT_INTERNAL_MAX_BODY_BYTES", 1024 * 1024)
+
+
 def trusted_identity(request) -> TrustedIdentity | None:
     """Return the middleware-verified identity, or None in standalone mode."""
     return getattr(request.state, "internal_identity", None)
@@ -355,7 +378,7 @@ class InternalSignatureMiddleware:
         messages: deque = deque()
         chunks: list[bytes] = []
         body_size = 0
-        max_body_bytes = max(1, int(os.getenv("AGENT_INTERNAL_MAX_BODY_BYTES", "1048576")))
+        max_body_bytes = max_body_bytes_for(scope.get("path", ""))
         more_body = True
         while more_body:
             message = await receive()
