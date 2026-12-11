@@ -30,6 +30,11 @@ def permissions_for_role(role: str | None) -> list[str]:
     return list(ROLE_PERMISSIONS.get(role or "", ()))
 
 
+def can_manage(role: str | None, permission: str) -> bool:
+    """角色能否写入该权限级别的文档：与 ``add_document`` 的校验保持一致。"""
+    return role in _WRITE_ROLES and permission in ROLE_PERMISSIONS.get(role or "", ())
+
+
 def _validate_key(value: str, field: str) -> str:
     if not isinstance(value, str) or not _SAFE_KEY.fullmatch(value):
         raise ValueError(f"invalid {field}")
@@ -52,6 +57,21 @@ class KnowledgeService:
             query, tenant_id=tenant_id,
             allowed_permissions=permissions_for_role(role), top_k=top_k,
         )
+
+    def get_document(self, document_id: str, version: str,
+                     tenant_id: str, role: str) -> dict:
+        """Read one document version for preview, honoring the role ACL."""
+        allowed = permissions_for_role(role)
+        if not allowed:
+            raise PermissionError("role cannot read knowledge documents")
+        _validate_key(document_id, "document_id")
+        _validate_key(version, "version")
+        document = self.store.get_document(
+            tenant_id, document_id, version, allowed_permissions=allowed,
+        )
+        if document is None:
+            raise KeyError("knowledge document not found")
+        return document
 
     def add_document(self, *, document_id: str, version: str, department: str,
                      permission: str, text: str, tenant_id: str, role: str) -> dict:

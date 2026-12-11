@@ -3,9 +3,33 @@ from __future__ import annotations
 
 import threading
 
+from .document import Chunk
 from .embedding import EmbeddingProvider, get_embedding_provider
-from .ingestion import Chunk
+from .ingestion import join_chunks
 from .vector_index import InMemoryVectorIndex, rerank
+
+
+def _document_view(chunks: list[Chunk]) -> dict:
+    """Shape one document version for the read API, ordered by chunk id."""
+    ordered = sorted(chunks, key=lambda item: item.chunk_id)
+    first = ordered[0]
+    text = join_chunks([chunk.text for chunk in ordered])
+    return {
+        "tenant_id": first.tenant_id,
+        "document_id": first.document_id,
+        "version": first.version,
+        "department": first.department,
+        "permission": first.permission,
+        "chunk_count": len(ordered),
+        "char_count": len(text),
+        "created_at": first.created_at,
+        "text": text,
+        "chunks": [{
+            "chunk_id": chunk.chunk_id,
+            "char_count": len(chunk.text),
+            "text": chunk.text,
+        } for chunk in ordered],
+    }
 
 
 def _score(query: str, text: str) -> float:
@@ -87,6 +111,20 @@ class KnowledgeStore:
         key = (tenant_id, document_id, version)
         with self._lock:
             return any((c.tenant_id, c.document_id, c.version) == key for c in self._chunks)
+
+    def get_document(self, tenant_id: str, document_id: str, version: str,
+                     allowed_permissions: list[str] | None = None) -> dict | None:
+        """Return one document version with its chunks, or None when it is absent."""
+        allowed = set(["employee"] if allowed_permissions is None else allowed_permissions)
+        key = (tenant_id, document_id, version)
+        with self._lock:
+            chunks = [c for c in self._chunks
+                      if (c.tenant_id, c.document_id, c.version) == key]
+        if not chunks:
+            return None
+        if {c.permission for c in chunks} - allowed:
+            raise PermissionError("role cannot read this knowledge permission")
+        return _document_view(chunks)
 
     def list_documents(self, tenant_id: str,
                        allowed_permissions: list[str] | None = None) -> list[dict]:
