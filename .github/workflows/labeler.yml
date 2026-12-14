@@ -1,7 +1,12 @@
 name: Auto-Label PRs
 
+# `pull_request_target` runs stopped starting altogether (startup_failure with
+# no jobs) across every repository of this account from 2026-12-07 onwards,
+# while the `pull_request` event keeps working. The labeler only needs to read
+# the merged tree and write labels, both of which a same-repository
+# `pull_request` run can do, so the trigger moves to that event.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited]
 
 permissions:
