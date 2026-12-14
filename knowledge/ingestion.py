@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 
 from .document import Chunk, Document
 
@@ -60,6 +61,28 @@ def _paragraph_chunks(doc: Document, max_chars: int) -> list[str]:
     if current:
         chunks.append(current)
     return chunks
+
+
+def join_chunks(parts: Sequence[str], max_overlap: int = 200) -> str:
+    """Rebuild readable text from stored chunks.
+
+    Character chunking repeats the tail of every chunk at the head of the next
+    one; paragraph chunking does not. We strip the repeated tail when it exists
+    and fall back to a blank line, so previews never show the overlap twice.
+    """
+    texts = [part for part in parts if part]
+    if not texts:
+        return ""
+    rebuilt = texts[0]
+    for part in texts[1:]:
+        limit = min(len(rebuilt), len(part), max_overlap)
+        overlap = 0
+        for size in range(limit, 0, -1):
+            if rebuilt.endswith(part[:size]):
+                overlap = size
+                break
+        rebuilt += part[overlap:] if overlap else "\n\n" + part
+    return rebuilt
 
 
 def ingest(doc: Document, max_chars: int = 500, overlap: int = 50,

@@ -361,6 +361,44 @@ def knowledge_client(monkeypatch):
     return main, TestClient(main.app)
 
 
+def test_signed_knowledge_document_detail_preview_respects_acl(knowledge_client):
+    _, client = knowledge_client
+    path = "/knowledge/documents"
+    text = "".join(f"第{i}条：报销超过5000元需要财务审批。" for i in range(1, 41))
+    payload = {
+        "document_id": "finance-policy", "version": "v1", "department": "finance",
+        "permission": "finance", "text": text,
+    }
+    headers, body = _json_headers("POST", path, payload)
+    assert client.post(path, content=body, headers=headers).status_code == 201
+
+    detail_path = path + "/finance-policy/v1"
+    assert client.get(detail_path).status_code == 401
+
+    employee = _headers("GET", detail_path, role="employee")
+    assert client.get(detail_path, headers=employee).status_code == 403
+
+    finance = _headers("GET", detail_path, role="finance")
+    response = client.get(detail_path, headers=finance)
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["document_id"] == "finance-policy"
+    assert detail["version"] == "v1"
+    assert detail["permission"] == "finance"
+    assert detail["chunk_count"] == len(detail["chunks"])
+    assert detail["chunk_count"] > 1
+    chunk_ids = [chunk["chunk_id"] for chunk in detail["chunks"]]
+    assert chunk_ids == sorted(chunk_ids)
+    assert all(chunk["text"] for chunk in detail["chunks"])
+    assert detail["text"] == text
+    assert detail["char_count"] == len(text)
+
+    missing = path + "/missing/v1"
+    assert client.get(missing, headers=_headers("GET", missing)).status_code == 404
+    invalid = path + "/-bad-/v1"
+    assert client.get(invalid, headers=_headers("GET", invalid)).status_code == 422
+
+
 def test_signed_knowledge_document_api_list_ingest_search_delete(knowledge_client):
     _, client = knowledge_client
     path = "/knowledge/documents"

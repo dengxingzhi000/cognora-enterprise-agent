@@ -58,6 +58,7 @@ Optional capability groups:
 ```bash
 pip install -e ".[mcp]"                 # MCP server
 pip install -e ".[observability]"       # OpenTelemetry SDK/API + OTLP exporter
+pip install -e ".[docs]"                # PDF/Word/Excel extractors for knowledge import
 pip install -e ".[langgraph]"           # Postgres checkpointer for LangGraph workflows
 pip install -e ".[mcp,observability,langgraph]"
 ```
@@ -104,6 +105,10 @@ See [Testing](#testing) for the optional-extras and real-Postgres numbers.
 | `POST` | `/approval/{approval_id}/decide` | Approve or reject the approval a paused task is waiting on |
 | `POST` | `/chat/{task_id}/resume` | Execute the single approved action, or cancel when rejected |
 | `GET/POST/DELETE` | `/knowledge/documents...` | Role-scoped knowledge document management |
+| `POST` | `/knowledge/documents/preview` | Chunk preview for pasted text (no write, no embedding) |
+| `POST` | `/knowledge/documents/upload` | Multipart batch upload (repeated `files`, ≤20, ≤20 MB total): extract → stage → chunk preview per file |
+| `POST` | `/knowledge/imports` | Submit a staged document for async import (`202` + `job_id`) |
+| `GET` | `/knowledge/imports/{job_id}` | Tenant-scoped import progress and per-file outcome |
 | `GET` | `/knowledge/search` | Role-scoped knowledge retrieval |
 | `POST` | `/workflows/{name}/runs` | Run validated read-only scenario workflows |
 | `POST` | `/workflow/expense/execute` | Start the durable, approval-bound expense workflow |
@@ -135,6 +140,8 @@ Every value has a working offline default. Secrets belong in the environment, ne
 | `AGENT_INSTANCE_ID` | `hostname:pid` | Claim owner written to `claimed_by`; used by claim/renew and by the lazy reclaim guard so an instance never reclaims its own live lease |
 | `AGENT_TEST_PG_DSN` | unset | Opt-in trigger for real-Postgres integration tests; never read by the application |
 | `RAG_EMBEDDING_PROVIDER` | `hashing` | Local deterministic embedding; no external model required |
+| `AGENT_UPLOAD_MAX_BYTES` | `20971520` | Upload cap for `/knowledge/documents/upload` only; every other protected path keeps the 1 MiB pre-auth limit |
+| `AGENT_IMPORT_WORKERS` | `2` | Importer threads, clamped to `1..20`. Each document embeds locally then writes, so going past four mostly buys context switches |
 | `RAG_PGVECTOR_ENABLED` | unset | `1` enables pgvector (needs the `vector` extension and a DSN); mandatory with strict persistence |
 | `RAG_PGVECTOR_DSN` | unset | pgvector DSN; falls back to `AGENT_PG_DSN` / `PG_DSN` / `POSTGRES_DSN` |
 | `AGENT_KNOWLEDGE_SEED_TENANT_ID` | unset | Explicit tenant provisioning seed; missing documents only, never overwrites edits |
@@ -177,7 +184,8 @@ Every value has a working offline default. Secrets belong in the environment, ne
 
 | Status | Capability | What unlocks it | Verification |
 | --- | --- | --- | --- |
-| **Always on** | LangGraph runtime, LangChain StructuredTool registry, official Prometheus metrics, Tool Registry, Policy/HITL transitions, local hashing RAG, in-memory episodic memory, in-memory approvals/paused tasks, in-memory Tracer, fixture scenarios | `pip install -e .` only | CI (unit/fixture) |
+| **Always on** | LangGraph runtime, LangChain StructuredTool registry, official Prometheus metrics, Tool Registry, Policy/HITL transitions, local hashing RAG, in-memory episodic memory, in-memory approvals/paused tasks, in-memory Tracer, fixture scenarios, text/markdown/CSV/JSON/HTML extraction, upload staging + chunk preview, async import job (in-memory progress) | `pip install -e .` only | CI (unit/fixture) |
+| **Conditional** | PDF / DOCX / XLSX extraction | `pip install -e ".[docs]"` (`pypdf`, `python-docx`, `openpyxl`); a missing extractor returns `503 extraction_unavailable` with the install hint instead of an empty document | Unit-tested error contract; the parse path itself skips without the extra |
 | **Conditional** | Durable approvals / paused tasks / episodic / checkpoints | `AGENT_PG_DSN` pointing at `db_agent` (5432), schema already applied | CI: real-PG concurrency, lease heartbeat/reclaim and kill/restart drills |
 | **Conditional** | pgvector backend | `RAG_PGVECTOR_ENABLED=1` + a Postgres with the `vector` extension. The verified test instance is `192.168.0.121:5434/db_agent_vector` (`extversion=0.8.7`); **do not use 5433**, which belongs to another project | Real instance verified manually (5434, vector 0.8.7); CI exercise uses the in-memory index only |
 | **Conditional** | MCP server | `pip install -e ".[mcp]"`; `python -m agent.mcp.server` runs stdio only | Tool registration is unit-tested in CI; the stdio launch is manual and is not a deployed daemon |
@@ -318,6 +326,14 @@ Every `AgentTask` status transition is appended to `memory_episodic`. Recall sco
 ### Retrieval with hard tenant/permission filters
 
 `KnowledgeService` applies role-derived permissions before retrieval: employee sees employee content, manager sees employee+manager, finance sees employee+finance, and admin sees all. The default embedding provider is local feature hashing, so `pip install -e .` has no model download and no network dependency. `RAG_PGVECTOR_ENABLED=1` selects pgvector and is strict: a missing DSN, unavailable extension, or failed query raises instead of silently serving seed/mock content. Document ingestion is versioned and idempotent; management routes are signed and role-scoped.
+
+**Import path.** `POST /knowledge/documents/upload` extracts the text, stages it in process
+(one-shot, 30-minute TTL) and returns a chunk preview; `POST /knowledge/imports` then runs the
+write on a background worker and reports per-file outcomes (`succeeded` / `partial` / `failed`).
+Job state is in process and the response says so (`durable: false`); documents that already
+landed are not lost on restart, only the progress is. `document_id + version` remains the
+overwrite key, which is exactly why the preview step exists — overwriting a live document should
+be a deliberate act, not a side effect of uploading a file with a familiar name.
 
 A real pgvector instance was verified separately: `192.168.0.121:5434/db_agent_vector`, extension `vector 0.8.7`. `tests/test_rag.py` passes **7/7** against it and the vector-hit test first returns the ops document. Do not reuse port **5433**, which is occupied by another project. The main persistence DB remains `192.168.0.121:5432/db_agent`; it has no `vector` extension, so the pgvector test there is skipped as designed.
 
